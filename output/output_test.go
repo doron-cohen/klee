@@ -3,12 +3,27 @@ package output_test
 import (
 	"bytes"
 	"context"
+	"os"
 	"testing"
 
 	"github.com/doron-cohen/klee"
+	"github.com/doron-cohen/klee/kleetest"
 	"github.com/doron-cohen/klee/output"
 	"github.com/stretchr/testify/require"
+	"github.com/urfave/cli/v3"
 )
+
+// setColorEnv unsets every variable klee.ColorEnabled reads, then sets env.
+func setColorEnv(t *testing.T, env map[string]string) {
+	t.Helper()
+	for _, k := range []string{"NO_COLOR", "CLICOLOR_FORCE", "TERM"} {
+		t.Setenv(k, "")
+		require.NoError(t, os.Unsetenv(k))
+	}
+	for k, v := range env {
+		t.Setenv(k, v)
+	}
+}
 
 func newOutput(t *testing.T, buf *bytes.Buffer, flags klee.RunFlags) *output.Output {
 	t.Helper()
@@ -117,6 +132,7 @@ func TestColorWritesSGR(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			setColorEnv(t, map[string]string{"CLICOLOR_FORCE": "1"})
 			var buf bytes.Buffer
 			tt.write(newOutput(t, &buf, klee.RunFlags{}))
 			require.Equal(t, tt.want, buf.String())
@@ -132,4 +148,60 @@ func TestNoColorWritesNoEscapeByte(t *testing.T) {
 	out.Error("c")
 	out.Hint("d")
 	require.Equal(t, "a\nb\nc\nd\n", buf.String())
+}
+
+func TestNewDecidesColourWithColorEnabled(t *testing.T) {
+	tests := []struct {
+		name  string
+		flags klee.RunFlags
+		env   map[string]string
+		want  string
+	}{
+		{"buffer is not a terminal", klee.RunFlags{}, nil, "ok\n"},
+		{"forced", klee.RunFlags{}, map[string]string{"CLICOLOR_FORCE": "1"}, "\x1b[32mok\x1b[0m\n"},
+		{"--no-color beats forced", klee.RunFlags{NoColor: true}, map[string]string{"CLICOLOR_FORCE": "1"}, "ok\n"},
+		{"NO_COLOR beats forced", klee.RunFlags{}, map[string]string{"NO_COLOR": "", "CLICOLOR_FORCE": "1"}, "ok\n"},
+		{"forced beats TERM=dumb", klee.RunFlags{}, map[string]string{"CLICOLOR_FORCE": "1", "TERM": "dumb"}, "\x1b[32mok\x1b[0m\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setColorEnv(t, tt.env)
+			var buf bytes.Buffer
+			output.New(&buf, tt.flags).Success("ok")
+			require.Equal(t, tt.want, buf.String())
+		})
+	}
+}
+
+type empty struct{}
+
+// TestFromCtxDecidesColourWithColorEnabled runs FromCtx inside a command, so
+// --no-color reaches it through ctx; kleetest captures stderr through a pipe.
+func TestFromCtxDecidesColourWithColorEnabled(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		env  map[string]string
+		want string
+	}{
+		{"pipe is not a terminal", []string{"say"}, nil, "ok\n"},
+		{"forced", []string{"say"}, map[string]string{"CLICOLOR_FORCE": "1"}, "\x1b[32mok\x1b[0m\n"},
+		{"--no-color beats forced", []string{"--no-color", "say"}, map[string]string{"CLICOLOR_FORCE": "1"}, "ok\n"},
+		{"NO_COLOR beats forced", []string{"say"}, map[string]string{"NO_COLOR": "1", "CLICOLOR_FORCE": "1"}, "ok\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setColorEnv(t, tt.env)
+			app := klee.New[empty]("app", []*cli.Command{{
+				Name: "say",
+				Action: func(ctx context.Context, _ *cli.Command) error {
+					output.FromCtx(ctx).Success("ok")
+					return nil
+				},
+			}})
+			r := kleetest.Run(t, app, tt.args...)
+			r.ExitCode.Equals(t, 0)
+			r.Stderr.Equals(t, tt.want)
+		})
+	}
 }

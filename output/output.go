@@ -21,31 +21,33 @@ const (
 
 // Output writes styled messages to a writer (typically stderr).
 type Output struct {
-	w       io.Writer
-	noColor bool
-	json    bool
-	quiet   bool
+	w     io.Writer
+	color bool
+	json  bool
+	quiet bool
 }
 
-// New creates an Output with explicit writer and flags.
+// New creates an Output with explicit writer and flags. Colour follows
+// klee.ColorEnabled for w, with flags.NoColor standing in for --no-color.
 func New(w io.Writer, flags klee.RunFlags) *Output {
 	return &Output{
-		w:       w,
-		noColor: flags.NoColor,
-		json:    flags.JSON,
-		quiet:   flags.Quiet,
+		w:     w,
+		color: !flags.NoColor && klee.ColorEnabled(context.Background(), w),
+		json:  flags.JSON,
+		quiet: flags.Quiet,
 	}
 }
 
-// FromCtx derives an Output from RunFlags already in ctx.
-// Uses os.Stderr. Zero cost — no setup step required.
+// FromCtx derives an Output from RunFlags already in ctx, writing to
+// os.Stderr. Colour follows klee.ColorEnabled(ctx, os.Stderr). Zero cost — no
+// setup step required.
 func FromCtx(ctx context.Context) *Output {
 	flags := klee.GetRunFlags(ctx)
 	return &Output{
-		w:       os.Stderr,
-		noColor: flags.NoColor || !isTTY(os.Stderr) || isNoColor(),
-		json:    flags.JSON,
-		quiet:   flags.Quiet,
+		w:     os.Stderr,
+		color: klee.ColorEnabled(ctx, os.Stderr),
+		json:  flags.JSON,
+		quiet: flags.Quiet,
 	}
 }
 
@@ -83,7 +85,7 @@ func (o *Output) Hint(format string, args ...any) {
 
 func (o *Output) print(sgr, format string, args ...any) {
 	msg := fmt.Sprintf(format, args...)
-	if o.noColor {
+	if !o.color {
 		_, _ = fmt.Fprintln(o.w, msg)
 		return
 	}
@@ -97,21 +99,4 @@ func paint(sgr, msg string) string {
 		lines[i] = "\x1b[" + sgr + "m" + l + "\x1b[0m"
 	}
 	return strings.Join(lines, "\n")
-}
-
-func isTTY(w io.Writer) bool {
-	f, ok := w.(*os.File)
-	if !ok {
-		return false
-	}
-	fi, err := f.Stat()
-	if err != nil {
-		return false
-	}
-	return fi.Mode()&os.ModeCharDevice != 0
-}
-
-func isNoColor() bool {
-	_, set := os.LookupEnv("NO_COLOR")
-	return set
 }
