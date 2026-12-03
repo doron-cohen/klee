@@ -1,10 +1,14 @@
 package klee_test
 
 import (
+	"errors"
+	"fmt"
+	"io"
 	"testing"
 
 	kleerrors "github.com/doron-cohen/klee/errors"
 	"github.com/doron-cohen/klee/kleetest"
+	"github.com/stretchr/testify/require"
 )
 
 // TestDefaultRenderingThroughRun pins the exact bytes klee writes to stderr
@@ -60,4 +64,65 @@ func TestDefaultRenderingThroughRun(t *testing.T) {
 			r.ExitCode.Equals(t, tt.code)
 		})
 	}
+}
+
+type rendered struct {
+	err   error
+	debug bool
+}
+
+// recordingRenderer writes a marker line to w and records every call.
+func recordingRenderer(calls *[]rendered) func(io.Writer, error, bool) {
+	return func(w io.Writer, err error, debug bool) {
+		*calls = append(*calls, rendered{err: err, debug: debug})
+		_, _ = fmt.Fprintf(w, "custom: %v\n", err)
+	}
+}
+
+func TestWithErrorRendererCoversEveryPath(t *testing.T) {
+	tests := []struct {
+		name string
+		fail error
+		args []string
+		msg  string
+		code int
+	}{
+		{"action error", &appErr{kind: kleerrors.KindUser, hint: "h"}, []string{"fail"}, "boom", 2},
+		{"untyped action error", errors.New("plain"), []string{"fail"}, "plain", 1},
+		{"usage error", nil, []string{"fail", "--bogus"}, "flag provided but not defined: -bogus", 2},
+		{"unknown command", nil, []string{"nope"}, `unknown command "nope"`, 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var calls []rendered
+			app := newApp(tt.fail).WithErrorRenderer(recordingRenderer(&calls))
+			r := kleetest.Run(t, app, tt.args...)
+
+			r.Stderr.Equals(t, "custom: "+tt.msg+"\n")
+			r.ExitCode.Equals(t, tt.code)
+			require.Len(t, calls, 1)
+			require.EqualError(t, calls[0].err, tt.msg)
+		})
+	}
+}
+
+func TestWithErrorRendererKeepsCustomExitCodes(t *testing.T) {
+	var calls []rendered
+	app := newApp(&appErr{kind: kindConflict}).
+		WithExitCodes(map[kleerrors.Kind]int{kindConflict: 5}).
+		WithErrorRenderer(recordingRenderer(&calls))
+	kleetest.Run(t, app, "fail").ExitCode.Equals(t, 5)
+}
+
+// TestWithErrorRendererSeesTheChainAndDebug checks the renderer gets the error
+// as the action returned it, so Kind and Hint stay readable with errors.As.
+func TestWithErrorRendererSeesTheChainAndDebug(t *testing.T) {
+	inner := &appErr{kind: kleerrors.KindInternal, hint: "h"}
+	var calls []rendered
+	app := newApp(fmt.Errorf("w: %w", inner)).WithErrorRenderer(recordingRenderer(&calls))
+	kleetest.Run(t, app, "--debug", "fail").ExitCode.Equals(t, 3)
+
+	require.Len(t, calls, 1)
+	require.True(t, calls[0].debug)
+	require.ErrorIs(t, calls[0].err, inner)
 }

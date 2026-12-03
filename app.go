@@ -3,6 +3,7 @@ package klee
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 
 	"github.com/doron-cohen/klee/commands"
@@ -41,6 +42,7 @@ type App[T any] struct {
 
 	exitCodes    map[kleerrors.Kind]int
 	exitMatchers []func(error) (int, bool)
+	renderErr    func(w io.Writer, err error, debug bool)
 }
 
 // New creates a new App. Version defaults to version.String(), which
@@ -94,6 +96,16 @@ func (a *App[T]) WithExitCodes(codes map[kleerrors.Kind]int) *App[T] {
 // defer. Matchers run in registration order and the first match wins.
 func (a *App[T]) WithExitMatcher(m func(err error) (code int, ok bool)) *App[T] {
 	a.exitMatchers = append(a.exitMatchers, m)
+	return a
+}
+
+// WithErrorRenderer replaces how klee writes the error that ends a run: action
+// errors, usage errors and unknown commands alike. r receives os.Stderr, the
+// error as returned (read its Kind and Hint with errors.As) and whether --debug
+// was set. It only writes; the exit code is resolved as before. Without one,
+// klee prints "Error: <msg>" followed by the hint.
+func (a *App[T]) WithErrorRenderer(r func(w io.Writer, err error, debug bool)) *App[T] {
+	a.renderErr = r
 	return a
 }
 
@@ -161,7 +173,11 @@ func (a *App[T]) Run(ctx context.Context, args []string) int {
 }
 
 func (a *App[T]) report(err error) int {
-	fmt.Fprintln(os.Stderr, renderError(err, a.debug))
+	if a.renderErr != nil {
+		a.renderErr(os.Stderr, err, a.debug)
+	} else {
+		fmt.Fprintln(os.Stderr, renderError(err, a.debug))
+	}
 	return a.exitCode(err)
 }
 
