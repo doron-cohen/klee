@@ -5,16 +5,18 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
-	"github.com/charmbracelet/lipgloss"
 	"github.com/doron-cohen/klee"
 )
 
-var (
-	successStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("2")) // green
-	warnStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("3")) // yellow
-	errorStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("1")) // red
-	hintStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("8")) // dim gray
+// SGR foreground codes. Grey is bright black (90), not the dim attribute (2):
+// it reads as secondary text on terminals that ignore dim.
+const (
+	sgrGreen  = "32"
+	sgrYellow = "33"
+	sgrRed    = "31"
+	sgrGrey   = "90"
 )
 
 // Output writes styled messages to a writer (typically stderr).
@@ -52,7 +54,7 @@ func (o *Output) Success(format string, args ...any) {
 	if o.json {
 		return
 	}
-	o.print(successStyle, format, args...)
+	o.print(sgrGreen, format, args...)
 }
 
 // Warn prints a warning message. Suppressed in --quiet and --json modes.
@@ -60,7 +62,7 @@ func (o *Output) Warn(format string, args ...any) {
 	if o.quiet || o.json {
 		return
 	}
-	o.print(warnStyle, format, args...)
+	o.print(sgrYellow, format, args...)
 }
 
 // Error prints an error message. Suppressed in --json mode only.
@@ -68,7 +70,7 @@ func (o *Output) Error(format string, args ...any) {
 	if o.json {
 		return
 	}
-	o.print(errorStyle, format, args...)
+	o.print(sgrRed, format, args...)
 }
 
 // Hint prints a hint message. Suppressed in --quiet and --json modes.
@@ -76,16 +78,25 @@ func (o *Output) Hint(format string, args ...any) {
 	if o.quiet || o.json {
 		return
 	}
-	o.print(hintStyle, format, args...)
+	o.print(sgrGrey, format, args...)
 }
 
-func (o *Output) print(style lipgloss.Style, format string, args ...any) {
+func (o *Output) print(sgr, format string, args ...any) {
 	msg := fmt.Sprintf(format, args...)
 	if o.noColor {
 		_, _ = fmt.Fprintln(o.w, msg)
 		return
 	}
-	_, _ = fmt.Fprintln(o.w, style.Render(msg))
+	_, _ = fmt.Fprintln(o.w, paint(sgr, msg))
+}
+
+// paint wraps each line on its own, so a reset never has to cross a newline.
+func paint(sgr, msg string) string {
+	lines := strings.Split(msg, "\n")
+	for i, l := range lines {
+		lines[i] = "\x1b[" + sgr + "m" + l + "\x1b[0m"
+	}
+	return strings.Join(lines, "\n")
 }
 
 func isTTY(w io.Writer) bool {

@@ -102,3 +102,34 @@ func TestFromCtxEmptyContext(t *testing.T) {
 	// Writing should not panic (goes to os.Stderr which is discarded in tests)
 	out.Success("test") // no assertion, just checking no panic
 }
+
+func TestColorWritesSGR(t *testing.T) {
+	tests := []struct {
+		name  string
+		write func(*output.Output)
+		want  string
+	}{
+		{"success green", func(o *output.Output) { o.Success("ok") }, "\x1b[32mok\x1b[0m\n"},
+		{"warn yellow", func(o *output.Output) { o.Warn("careful") }, "\x1b[33mcareful\x1b[0m\n"},
+		{"error red", func(o *output.Output) { o.Error("failed") }, "\x1b[31mfailed\x1b[0m\n"},
+		{"hint grey", func(o *output.Output) { o.Hint("try") }, "\x1b[90mtry\x1b[0m\n"},
+		{"each line styled", func(o *output.Output) { o.Success("a\nb") }, "\x1b[32ma\x1b[0m\n\x1b[32mb\x1b[0m\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			tt.write(newOutput(t, &buf, klee.RunFlags{}))
+			require.Equal(t, tt.want, buf.String())
+		})
+	}
+}
+
+func TestNoColorWritesNoEscapeByte(t *testing.T) {
+	var buf bytes.Buffer
+	out := newOutput(t, &buf, klee.RunFlags{NoColor: true})
+	out.Success("a")
+	out.Warn("b")
+	out.Error("c")
+	out.Hint("d")
+	require.Equal(t, "a\nb\nc\nd\n", buf.String())
+}
