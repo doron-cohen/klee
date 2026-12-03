@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"log/slog"
+	"os"
 	"strings"
 	"testing"
 
@@ -57,4 +58,18 @@ func TestConsoleHandlerUnknownFormatFallsToPretty(t *testing.T) {
 	out := buf.String()
 	require.Contains(t, out, "test message")
 	require.False(t, strings.HasPrefix(strings.TrimSpace(out), "{"), "expected pretty output, got JSON")
+}
+
+func TestConsoleHandlerPrettyFollowsTheColourRules(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+	require.NoError(t, os.Unsetenv("NO_COLOR"))
+	t.Setenv("CLICOLOR_FORCE", "1")
+
+	var buf bytes.Buffer
+	slog.New(internallog.NewConsoleHandler(&buf, slog.LevelDebug, "pretty", false)).Info("forced")
+	require.Contains(t, buf.String(), "\x1b[")
+
+	buf.Reset()
+	slog.New(internallog.NewConsoleHandler(&buf, slog.LevelDebug, "pretty", true)).Info("flag wins")
+	require.NotContains(t, buf.String(), "\x1b[")
 }

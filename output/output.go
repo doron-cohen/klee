@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/doron-cohen/klee"
+	"github.com/doron-cohen/klee/internal/color"
 )
 
 // SGR foreground codes. Grey is bright black (90), not the dim attribute (2):
@@ -28,11 +29,11 @@ type Output struct {
 }
 
 // New creates an Output with explicit writer and flags. Colour follows
-// klee.ColorEnabled for w, with flags.NoColor standing in for --no-color.
+// klee.ColorEnabled for w, with flags.NoColor standing for --no-color.
 func New(w io.Writer, flags klee.RunFlags) *Output {
 	return &Output{
 		w:     w,
-		color: !flags.NoColor && klee.ColorEnabled(context.Background(), w),
+		color: color.Enabled(flags.NoColor, w),
 		json:  flags.JSON,
 		quiet: flags.Quiet,
 	}
