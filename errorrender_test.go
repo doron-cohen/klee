@@ -1,11 +1,13 @@
 package klee_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"testing"
 
+	"github.com/doron-cohen/klee"
 	kleerrors "github.com/doron-cohen/klee/errors"
 	"github.com/doron-cohen/klee/kleetest"
 	"github.com/stretchr/testify/require"
@@ -69,12 +71,13 @@ func TestDefaultRenderingThroughRun(t *testing.T) {
 type rendered struct {
 	err   error
 	debug bool
+	color bool
 }
 
 // recordingRenderer writes a marker line to w and records every call.
-func recordingRenderer(calls *[]rendered) func(io.Writer, error, bool) {
-	return func(w io.Writer, err error, debug bool) {
-		*calls = append(*calls, rendered{err: err, debug: debug})
+func recordingRenderer(calls *[]rendered) klee.ErrorRenderer {
+	return func(ctx context.Context, w io.Writer, err error) {
+		*calls = append(*calls, rendered{err: err, debug: klee.GetRunFlags(ctx).Debug, color: klee.ColorEnabled(ctx, w)})
 		_, _ = fmt.Fprintf(w, "custom: %v\n", err)
 	}
 }
@@ -125,4 +128,39 @@ func TestWithErrorRendererSeesTheChainAndDebug(t *testing.T) {
 	require.Len(t, calls, 1)
 	require.True(t, calls[0].debug)
 	require.ErrorIs(t, calls[0].err, inner)
+}
+
+// TestWithErrorRendererSeesFlagsOnAUsageError checks a run that fails before
+// its flags are parsed still hands the renderer --debug and --no-color.
+func TestWithErrorRendererSeesFlagsOnAUsageError(t *testing.T) {
+	t.Setenv("CLICOLOR_FORCE", "1")
+	for _, tt := range []struct {
+		name  string
+		args  []string
+		debug bool
+		color bool
+	}{
+		{"no flags", []string{"fail", "--bogus"}, false, true},
+		{"--no-color", []string{"--no-color", "fail", "--bogus"}, false, false},
+		{"--debug", []string{"--debug", "fail", "--bogus"}, true, true},
+		{"after --", []string{"fail", "--bogus", "--", "--no-color"}, false, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var calls []rendered
+			kleetest.Run(t, newApp(nil).WithErrorRenderer(recordingRenderer(&calls)), tt.args...).ExitCode.Equals(t, 2)
+
+			require.Len(t, calls, 1)
+			require.Equal(t, tt.debug, calls[0].debug)
+			require.Equal(t, tt.color, calls[0].color)
+		})
+	}
+}
+
+func TestWithErrorRendererSeesNoColorOnAnActionError(t *testing.T) {
+	t.Setenv("CLICOLOR_FORCE", "1")
+	var calls []rendered
+	kleetest.Run(t, newApp(errors.New("x")).WithErrorRenderer(recordingRenderer(&calls)), "--no-color", "fail")
+
+	require.Len(t, calls, 1)
+	require.False(t, calls[0].color)
 }

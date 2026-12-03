@@ -53,10 +53,12 @@ Resolution order: matchers (registration order, first match wins), then the
 Rendering: `Error: <msg>`, then `Hint: <hint>`; only `KindInternal` adds the
 `--debug` line. Opt-in override, same shape as the exit-code hooks:
 ```
-app.WithErrorRenderer(func(w io.Writer, err error, debug bool) { ... }) // w is stderr
+app.WithErrorRenderer(func(ctx context.Context, w io.Writer, err error) { ... }) // w is stderr
 ```
-Covers action errors, usage errors and unknown commands. It only writes; exit
-codes resolve as above. Apps that set none get the default byte-for-byte.
+Covers action errors, usage errors and unknown commands. ctx carries the run's
+`RunFlags`, read from the raw args when the run failed before parsing them, so
+`ColorEnabled(ctx, w)` and `GetRunFlags(ctx).Debug` hold in the renderer too.
+It only writes; exit codes resolve as above.
 
 ---
 
@@ -146,8 +148,9 @@ CLICOLOR_FORCE set, not "0"   on
 TERM=dumb                     off
 otherwise                     on only if w is a terminal
 ```
-Both constructors use it; `output.New` has no ctx, so `flags.NoColor` stands in
-for `--no-color`. An app calls it to decide exactly as klee does.
+`output`, the log console sink and the error renderer's ctx all decide by it;
+`output.New` takes `flags.NoColor` for `--no-color`. An app calls it to decide
+exactly as klee does.
 
 Color palette:
 ```
