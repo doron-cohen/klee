@@ -233,7 +233,7 @@ func TestOutputMessages(t *testing.T) {
 
 func TestSecretsGet(t *testing.T) {
 	store := newMemStore()
-	store.Set("mykey", "myvalue")
+	require.NoError(t, store.Set("mykey", "myvalue"))
 
 	app := testapp.NewApp().WithSecretStore(store)
 	require.NoError(t, app.LoadConfig(klee.ConfigOptions[testapp.Config]{

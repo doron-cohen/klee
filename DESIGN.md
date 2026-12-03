@@ -49,7 +49,16 @@ app.WithExitMatcher(func(err error) (int, bool) { ... })         // arbitrary ma
 Resolution order: matchers (registration order, first match wins), then the
 `WithExitCodes` map, then the defaults. Kinds and hints are read through
 `fmt.Errorf("%w")` chains as usual, so custom kinds work with `Hinter`.
-Rendering is unchanged: only `KindInternal` adds the `--debug` line.
+
+Rendering: `Error: <msg>`, then `Hint: <hint>`; only `KindInternal` adds the
+`--debug` line. Opt-in override, same shape as the exit-code hooks:
+```
+app.WithErrorRenderer(func(ctx context.Context, w io.Writer, err error) { ... }) // w is stderr
+```
+Covers action errors, usage errors and unknown commands. ctx carries the run's
+`RunFlags`, read from the raw args when the run failed before parsing them, so
+`ColorEnabled(ctx, w)` and `GetRunFlags(ctx).Debug` hold in the renderer too.
+It only writes; exit codes resolve as above.
 
 ---
 
@@ -128,17 +137,27 @@ Global flags wired automatically: `--log-level`, `--log-format`
 
 ## `output`
 
-Wires Charm/lipgloss — not built from scratch.
+Plain SGR codes, standard library only — no styling library, so an app picks
+its own (and its version) without conflict.
 
-TTY detection, `NO_COLOR`, `FORCE_COLOR` respected.
-Styling disabled when not a TTY or `--json`.
+One colour decision, `klee.ColorEnabled(ctx, w)`; first match wins:
+```
+--no-color                    off
+NO_COLOR set, even empty      off
+CLICOLOR_FORCE set, not "0"   on
+TERM=dumb                     off
+otherwise                     on only if w is a terminal
+```
+`output`, the log console sink and the error renderer's ctx all decide by it;
+`output.New` takes `flags.NoColor` for `--no-color`. An app calls it to decide
+exactly as klee does.
 
 Color palette:
 ```
 green  — success
 yellow — warning
 red    — error
-dim    — secondary info
+grey   — secondary info (bright black, 90)
 cyan   — paths, names, links
 ```
 

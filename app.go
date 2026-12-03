@@ -3,6 +3,7 @@ package klee
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 
 	"github.com/doron-cohen/klee/commands"
@@ -35,12 +36,13 @@ type App[T any] struct {
 	commands    []*cli.Command
 	cfg         *T
 	afterLoad   func(cmd *cli.Command) error
-	debug       bool
+	flags       RunFlags
 	secretStore config.SecretStore
 	sources     []config.Source
 
 	exitCodes    map[kleerrors.Kind]int
 	exitMatchers []func(error) (int, bool)
+	renderErr    ErrorRenderer
 }
 
 // New creates a new App. Version defaults to version.String(), which
@@ -48,10 +50,11 @@ type App[T any] struct {
 // version.BuildDate). Use WithVersion to override.
 func New[T any](name string, commands []*cli.Command) *App[T] {
 	return &App[T]{
-		name:     name,
-		version:  version.String(),
-		commands: commands,
-		cfg:      new(T),
+		name:      name,
+		version:   version.String(),
+		commands:  commands,
+		cfg:       new(T),
+		renderErr: defaultRenderer,
 	}
 }
 
@@ -97,6 +100,24 @@ func (a *App[T]) WithExitMatcher(m func(err error) (code int, ok bool)) *App[T] 
 	return a
 }
 
+// ErrorRenderer writes the error that ends a run to w. ctx carries the run's
+// RunFlags, so GetRunFlags(ctx).Debug and ColorEnabled(ctx, w) answer as they
+// do in an action. err is as returned: read its Kind and Hint with errors.As.
+type ErrorRenderer func(ctx context.Context, w io.Writer, err error)
+
+// WithErrorRenderer replaces how klee writes the error that ends a run: action
+// errors, usage errors and unknown commands alike. r is handed os.Stderr; it
+// only writes, and the exit code is unaffected. Without one, klee prints
+// "Error: <msg>" followed by the hint.
+func (a *App[T]) WithErrorRenderer(r ErrorRenderer) *App[T] {
+	a.renderErr = r
+	return a
+}
+
+func defaultRenderer(ctx context.Context, w io.Writer, err error) {
+	_, _ = fmt.Fprintln(w, renderError(err, GetRunFlags(ctx).Debug))
+}
+
 // LoadConfig loads configuration from files and environment variables.
 func (a *App[T]) LoadConfig(opts ConfigOptions[T]) error {
 	projectPath := scanConfigFlag(opts.FlagArgs)
@@ -126,6 +147,7 @@ func (a *App[T]) LoadConfig(opts ConfigOptions[T]) error {
 func (a *App[T]) Run(ctx context.Context, args []string) int {
 	ctx, cancel := withSignalCancel(ctx)
 	defer cancel()
+	a.flags = scanRunFlags(args)
 
 	cmds := a.commands
 	if a.secretStore != nil {
@@ -148,32 +170,31 @@ func (a *App[T]) Run(ctx context.Context, args []string) int {
 	classifyUsage(app, func(name string) { unknown = name })
 
 	if err := app.Run(ctx, args); err != nil {
-		return a.report(err)
+		return a.report(ctx, err)
 	}
 
 	// CommandNotFound cannot return an error, so a wrong name surfaces here
 	// rather than above.
 	if unknown != "" {
-		return a.report(unknownCommand(unknown))
+		return a.report(ctx, unknownCommand(unknown))
 	}
 
 	return 0
 }
 
-func (a *App[T]) report(err error) int {
-	fmt.Fprintln(os.Stderr, renderError(err, a.debug))
+func (a *App[T]) report(ctx context.Context, err error) int {
+	a.renderErr(withRunFlags(ctx, a.flags), os.Stderr, err)
 	return a.exitCode(err)
 }
 
 func (a *App[T]) before(ctx context.Context, cmd *cli.Command) (context.Context, error) {
-	a.debug = cmd.Bool("debug")
-
-	ctx = withRunFlags(ctx, RunFlags{
-		Debug:   a.debug,
+	a.flags = RunFlags{
+		Debug:   cmd.Bool("debug"),
 		Quiet:   cmd.Bool("quiet"),
 		JSON:    cmd.Bool("json"),
 		NoColor: cmd.Bool("no-color"),
-	})
+	}
+	ctx = withRunFlags(ctx, a.flags)
 	ctx = withConfig(ctx, a.cfg)
 
 	if provider, ok := any(a.cfg).(kleelog.Provider); ok {
@@ -199,6 +220,28 @@ func (a *App[T]) before(ctx context.Context, cmd *cli.Command) (context.Context,
 		return ctx, a.afterLoad(cmd)
 	}
 	return ctx, nil
+}
+
+// scanRunFlags reads the global bool flags from raw args, for an error that
+// ends the run before they are parsed (a usage error, say). A bare flag sets
+// it; parsing, when it gets that far, has the last word.
+func scanRunFlags(args []string) RunFlags {
+	var f RunFlags
+	for _, arg := range args {
+		switch arg {
+		case "--":
+			return f
+		case "--debug", "-debug":
+			f.Debug = true
+		case "--quiet", "-quiet":
+			f.Quiet = true
+		case "--json", "-json":
+			f.JSON = true
+		case "--no-color", "-no-color":
+			f.NoColor = true
+		}
+	}
+	return f
 }
 
 // scanConfigFlag does a simple scan of args for --config <path>.
